@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "id": 1,
+      "title": "Python 简介",
+      "content": "Python 是一种解释型、面向对象的高级编程语言。由 Guido van Rossum 于 1991 年首次发布。Python 以简洁易读的语法著称，广泛应用于 Web 开发、数据科学、人工智能、自动化运维等领域。",
+      "keywords": ["Python", "编程语言", "简介", "Guido"]
+    },
+    {
+      "id": 2,
+      "title": "LangChain 框架",
+      "content": "LangChain 是一个用于构建 LLM（大语言模型）应用的开源框架。它提供了一套工具和组件，帮助开发者将 LLM 与外部数据源、工具和记忆系统集成。核心概念包括 Chains（链）、Agents（代理）、Tools（工具）和 Memory（记忆）。",
+      "keywords": ["LangChain", "LLM", "框架", "Agent", "Chain"]
+    },
+    {
+      "id": 3,
+      "title": "FastAPI 框架",
+      "content": "FastAPI 是一个现代、高性能的 Python Web 框架，用于构建 API。它基于 Starlette 和 Pydantic，支持自动生成 OpenAPI 文档、异步处理、类型检查和数据验证。FastAPI 的性能可与 Node.js 和 Go 相媲美。",
+      "keywords": ["FastAPI", "Web框架", "API", "Python", "异步"]
+    },
+    {
+      "id": 4,
+      "title": "DeepSeek 大模型",
+      "content": "DeepSeek 是由深度求索公司开发的大语言模型系列。DeepSeek-V3 是旗舰模型，采用 MoE（混合专家）架构，在代码生成、数学推理、多语言理解等方面表现优异。API 兼容 OpenAI 接口格式，开发者可无缝迁移。",
+      "keywords": ["DeepSeek", "大模型", "AI", "MoE", "深度求索"]
+    },
+    {
+      "id": 5,
+      "title": "Docker 容器化",
+      "content": "Docker 是一个开源的容器化平台，允许开发者将应用及其依赖打包到轻量级、可移植的容器中。容器可以在任何支持 Docker 的环境中一致运行，解决了'在我机器上能跑'的问题。核心概念包括镜像（Image）、容器（Container）、Dockerfile 和 Docker Compose。",
+      "keywords": ["Docker", "容器", "镜像", "Dockerfile", "部署"]
+    }
+  ]
+}
