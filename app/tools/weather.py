@@ -1,32 +1,41 @@
 """
 天气查询工具。
-通过 OpenWeatherMap API 获取城市天气信息，
-API Key 不可用时自动降级为 mock 数据。
+三级降级策略：和风天气（国内首选）→ OpenWeatherMap（备用）→ mock（兜底）。
 """
 
 from pydantic import BaseModel, Field
 from langchain_core.tools import StructuredTool
 import requests
 
-from app.config import OPENWEATHERMAP_API_KEY
+from app.config import QWEATHER_API_KEY, OPENWEATHERMAP_API_KEY
 from app.utils import setup_logging, safe_tool_result
 
 logger = setup_logging(__name__)
 
-# OpenWeatherMap 免费 API 端点
+# ─── API 端点 ────────────────────────────────────────────
+QWEATHER_CITY_URL = "https://geoapi.qweather.com/v2/city/lookup"
+QWEATHER_WEATHER_URL = "https://devapi.qweather.com/v7/weather/now"
 OWM_API_URL = "https://api.openweathermap.org/data/2.5/weather"
+
+# ─── 天气状况中英文映射（和风返回英文时的兜底） ──────────
+WEATHER_TEXT_MAP = {
+    "sunny": "晴", "clear": "晴", "cloudy": "多云", "overcast": "阴",
+    "rain": "雨", "snow": "雪", "fog": "雾", "haze": "霾",
+    "light rain": "小雨", "heavy rain": "大雨",
+    "moderate rain": "中雨", "thunderstorm": "雷阵雨",
+}
 
 
 class WeatherInput(BaseModel):
     """天气查询参数。"""
 
     city: str = Field(
-        description="城市名称（中文或英文），如 '北京'、'Beijing'、'Tokyo'",
+        description="城市名称（中文或英文），如 '北京'、'Shanghai'、'东京'",
     )
 
 
 def _get_mock_weather(city: str) -> str:
-    """返回模拟天气数据（API 不可用时的降级策略）。"""
+    """返回模拟天气数据（最终兜底）。"""
     logger.info(f"使用 mock 天气数据，城市: {city}")
     return (
         f"[模拟] {city} 天气：\n"
@@ -34,15 +43,142 @@ def _get_mock_weather(city: str) -> str:
         f"  温度：22°C\n"
         f"  体感温度：20°C\n"
         f"  湿度：55%\n"
-        f"  风速：3.5 m/s\n"
+        f"  风速：3级\n"
         f"  气压：1013 hPa\n"
-        f"  提示：当前使用模拟数据，配置 OpenWeatherMap API Key 可获取实时天气。"
+        f"  提示：当前使用模拟数据，配置和风天气 Key 可获取实时天气。"
     )
+
+
+# ─── 和风天气（国内首选）─────────────────────────────────
+
+
+def _qweather_city_lookup(city: str) -> str | None:
+    """
+    和风天气城市搜索，返回 location_id。
+    失败返回 None。
+    """
+    try:
+        resp = requests.get(
+            QWEATHER_CITY_URL,
+            params={"location": city, "key": QWEATHER_API_KEY},
+            timeout=8,
+        )
+        data = resp.json()
+        if data.get("code") == "200" and data.get("location"):
+            loc = data["location"][0]
+            logger.info(f"和风城市查询成功: {city} → {loc['name']} (id={loc['id']})")
+            return loc["id"]
+        logger.warning(f"和风城市查询无结果: {city}, code={data.get('code')}")
+        return None
+    except Exception as e:
+        logger.warning(f"和风城市查询异常: {e}")
+        return None
+
+
+def _qweather_fetch(city: str) -> str | None:
+    """
+    通过和风天气 API 获取天气。
+    成功返回格式化字符串，失败返回 None。
+    """
+    if not QWEATHER_API_KEY:
+        return None
+
+    location_id = _qweather_city_lookup(city)
+    if not location_id:
+        return None
+
+    try:
+        resp = requests.get(
+            QWEATHER_WEATHER_URL,
+            params={"location": location_id, "key": QWEATHER_API_KEY},
+            timeout=8,
+        )
+        data = resp.json()
+        if data.get("code") != "200" or not data.get("now"):
+            logger.warning(f"和风天气查询失败: code={data.get('code')}")
+            return None
+
+        now = data["now"]
+        text = now.get("text", "未知")
+        # 如果返回英文，尝试转中文
+        if text.lower() in WEATHER_TEXT_MAP:
+            text = WEATHER_TEXT_MAP[text.lower()]
+
+        return (
+            f"{city} 实时天气（和风天气）：\n"
+            f"  天气状况：{text}\n"
+            f"  温度：{now.get('temp', 'N/A')}°C\n"
+            f"  体感温度：{now.get('feelsLike', 'N/A')}°C\n"
+            f"  湿度：{now.get('humidity', 'N/A')}%\n"
+            f"  风向风力：{now.get('windDir', '')} {now.get('windScale', '')}级\n"
+            f"  气压：{now.get('pressure', 'N/A')} hPa"
+        )
+
+    except Exception as e:
+        logger.warning(f"和风天气查询异常: {e}")
+        return None
+
+
+# ─── OpenWeatherMap（备用）────────────────────────────────
+
+
+def _owm_fetch(city: str) -> str | None:
+    """
+    通过 OpenWeatherMap API 获取天气。
+    成功返回格式化字符串，失败返回 None。
+    """
+    if not OPENWEATHERMAP_API_KEY:
+        return None
+
+    try:
+        resp = requests.get(
+            OWM_API_URL,
+            params={
+                "q": city,
+                "appid": OPENWEATHERMAP_API_KEY,
+                "units": "metric",
+                "lang": "zh_cn",
+            },
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        city_name = data.get("name", city)
+        weather_desc = data["weather"][0]["description"]
+        temp = data["main"]["temp"]
+        feels_like = data["main"]["feels_like"]
+        humidity = data["main"]["humidity"]
+        wind_speed = data["wind"]["speed"]
+        pressure = data["main"]["pressure"]
+
+        return (
+            f"{city_name} 实时天气（OpenWeather）：\n"
+            f"  天气状况：{weather_desc}\n"
+            f"  温度：{temp}°C\n"
+            f"  体感温度：{feels_like}°C\n"
+            f"  湿度：{humidity}%\n"
+            f"  风速：{wind_speed} m/s\n"
+            f"  气压：{pressure} hPa"
+        )
+
+    except requests.exceptions.HTTPError as e:
+        code = e.response.status_code if e.response is not None else "?"
+        logger.warning(f"OWM HTTP {code}: {e}")
+        return None
+    except Exception as e:
+        logger.warning(f"OWM 异常: {e}")
+        return None
+
+
+# ─── 统一查询入口 ─────────────────────────────────────────
 
 
 def _query_weather(city: str) -> str:
     """
-    查询指定城市的天气信息。
+    查询指定城市的天气信息（三级降级）。
+
+    优先级: 和风天气 > OpenWeatherMap > mock 模拟数据
 
     Args:
         city: 城市名称。
@@ -55,79 +191,19 @@ def _query_weather(city: str) -> str:
 
     city = city.strip()
 
-    # ─── 无 API Key 时使用 mock ─────────────────────────
-    if not OPENWEATHERMAP_API_KEY:
-        logger.info(f"未配置 OpenWeatherMap API Key，使用 mock 数据（城市: {city}）")
-        return _get_mock_weather(city)
+    # ─── 第一级：和风天气 ────────────────────────────────
+    result = _qweather_fetch(city)
+    if result:
+        return result
 
-    # ─── 调用真实 API ────────────────────────────────────
-    try:
-        params = {
-            "q": city,
-            "appid": OPENWEATHERMAP_API_KEY,
-            "units": "metric",  # 摄氏度
-            "lang": "zh_cn",    # 中文描述
-        }
-        response = requests.get(OWM_API_URL, params=params, timeout=10)
-        response.raise_for_status()
-        data = response.json()
+    # ─── 第二级：OpenWeatherMap ──────────────────────────
+    result = _owm_fetch(city)
+    if result:
+        return result
 
-        weather_desc = data["weather"][0]["description"]
-        temp = data["main"]["temp"]
-        feels_like = data["main"]["feels_like"]
-        humidity = data["main"]["humidity"]
-        wind_speed = data["wind"]["speed"]
-        pressure = data["main"]["pressure"]
-        city_name = data.get("name", city)
-
-        return (
-            f"{city_name} 实时天气：\n"
-            f"  天气状况：{weather_desc}\n"
-            f"  温度：{temp}°C\n"
-            f"  体感温度：{feels_like}°C\n"
-            f"  湿度：{humidity}%\n"
-            f"  风速：{wind_speed} m/s\n"
-            f"  气压：{pressure} hPa"
-        )
-
-    except requests.exceptions.HTTPError as e:
-        status_code = e.response.status_code if e.response is not None else "unknown"
-        logger.warning(f"OpenWeatherMap API HTTP 错误: {status_code}, city={city}")
-        if status_code == 404:
-            return safe_tool_result(
-                False,
-                f"未找到城市 '{city}'，请检查城市名称拼写",
-                f"HTTP 404: {e}",
-            )
-        return safe_tool_result(
-            False,
-            _get_mock_weather(city),
-            f"API 请求失败（HTTP {status_code}），已降级为模拟数据",
-        )
-
-    except requests.exceptions.Timeout:
-        logger.warning(f"OpenWeatherMap API 超时: city={city}")
-        return safe_tool_result(
-            False,
-            _get_mock_weather(city),
-            "API 请求超时，已降级为模拟数据",
-        )
-
-    except requests.exceptions.ConnectionError:
-        logger.warning(f"OpenWeatherMap API 连接失败: city={city}")
-        return safe_tool_result(
-            False,
-            _get_mock_weather(city),
-            "无法连接天气服务，已降级为模拟数据",
-        )
-
-    except Exception as e:
-        logger.error(f"天气查询未知异常: {e}", exc_info=True)
-        return safe_tool_result(
-            False,
-            _get_mock_weather(city),
-            f"未知错误，已降级为模拟数据: {e}",
-        )
+    # ─── 第三级：mock 兜底 ───────────────────────────────
+    logger.info(f"所有天气 API 均不可用，使用 mock 数据（城市: {city}）")
+    return _get_mock_weather(city)
 
 
 weather_tool = StructuredTool.from_function(
